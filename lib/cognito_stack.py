@@ -12,6 +12,7 @@ from .configuration import (
     COGNITO_CALLBACK_URLS,
     COGNITO_LOGOUT_URLS,
     ADMIN_EMAIL,
+    LIVES_SAVED_DOMAIN,
     get_all_configurations,
 )
 
@@ -126,6 +127,90 @@ class CognitoStack(Stack):
 
         # Add dependency to ensure Google provider is created before the client
         user_pool_client.node.add_dependency(google_provider)
+
+        # --- lmh-lives-saved-tool: its own app client on this same pool -----
+        # Reuses the Google IdP federation above; does not touch the client
+        # created for the other app. See
+        # docs/plans/2026-12-01-lives-saved-cognito-auth-plan.md.
+        env_lc = target_environment.lower()
+        mappings = get_all_configurations()
+        # CognitoStack is instantiated for every environment unconditionally
+        # (see pipeline_deploy_stage.py), but LIVES_SAVED_DOMAIN is only
+        # configured for Dev/Prod (Test has no Lives Saved deployment) - a
+        # plain `[...]` lookup here raises KeyError synthesizing Test, which
+        # is exactly what plain `cdk synth`/`cdk diff` do by default (no
+        # explicit ENV= falls back to Test - see app.py). Cognito only
+        # requires a syntactically valid callback URL, not a resolvable one,
+        # so a placeholder is harmless for environments with nothing to
+        # redirect to.
+        lives_saved_domain = mappings[target_environment].get(
+            LIVES_SAVED_DOMAIN, f"lives-saved-tool.{env_lc}.invalid"
+        )
+
+        lives_saved_client = user_pool.add_client(
+            f'{id}-lives-saved-client',
+            user_pool_client_name=f'{target_environment}-lives-saved-client',
+            prevent_user_existence_errors=True,
+            supported_identity_providers=[
+                cognito.UserPoolClientIdentityProvider.GOOGLE
+            ],
+            generate_secret=True,
+            auth_flows=cognito.AuthFlow(
+                user_srp=True,
+                custom=True,
+                user_password=True,
+                admin_user_password=True,
+            ),
+            o_auth=cognito.OAuthSettings(
+                flows=cognito.OAuthFlows(
+                    authorization_code_grant=True
+                ),
+                scopes=[
+                    cognito.OAuthScope.EMAIL,
+                    cognito.OAuthScope.OPENID,
+                    cognito.OAuthScope.PROFILE,
+                ],
+                callback_urls=[
+                    'http://localhost:8000/api/auth/callback',
+                    f'https://{lives_saved_domain}/api/auth/callback',
+                ],
+                logout_urls=[
+                    'http://localhost:8080',
+                    f'https://{lives_saved_domain}',
+                ]
+            )
+        )
+        lives_saved_client.node.add_dependency(google_provider)
+
+        # One JSON secret with everything the app needs to talk to Cognito -
+        # mirrors the `<env>/aurora-postgres/lives-saved-tool` DB secret
+        # pattern already used by LivesSavedStack. Never put in a CfnOutput
+        # (unlike the existing client's secret above) - read by name instead.
+        secretsmanager.Secret(
+            self,
+            'LivesSavedCognitoConfig',
+            secret_name=f'{env_lc}/cognito/lives-saved-tool-client',
+            secret_object_value={
+                'client_id': SecretValue.unsafe_plain_text(lives_saved_client.user_pool_client_id),
+                'client_secret': lives_saved_client.user_pool_client_secret,
+                'user_pool_id': SecretValue.unsafe_plain_text(user_pool.user_pool_id),
+                'domain': SecretValue.unsafe_plain_text(domain.domain_name),
+                'region': SecretValue.unsafe_plain_text(self.region),
+            },
+        )
+
+        # Signs the app's own session JWT (see apps/api/app/core/auth.py in
+        # the lmh-lives-saved-tool repo) - unrelated to Cognito, generated
+        # fresh so the value never appears in this stack's code or template.
+        secretsmanager.Secret(
+            self,
+            'LivesSavedAppSessionSecret',
+            secret_name=f'{env_lc}/lives-saved-tool/app-session-secret',
+            generate_secret_string=secretsmanager.SecretStringGenerator(
+                exclude_punctuation=True,
+                password_length=48,
+            ),
+        )
 
         # output values for the frontend app
         CfnOutput(

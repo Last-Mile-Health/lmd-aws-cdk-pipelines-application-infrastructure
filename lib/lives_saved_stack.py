@@ -112,7 +112,15 @@ class LivesSavedStack(Stack):
         db_secret = secretsmanager.Secret.from_secret_name_v2(
             self, "DbSecret", f"{env}/aurora-postgres/lives-saved-tool")
 
-        # 3. Instance role: pull its images, read its DB secret, write its
+        # Cognito app client (+ app session signing secret) created by
+        # CognitoStack - see docs/plans/2026-12-01-lives-saved-cognito-auth-plan.md.
+        # Referenced by name, same cross-stack pattern as db_secret above.
+        cognito_secret = secretsmanager.Secret.from_secret_name_v2(
+            self, "CognitoSecret", f"{env}/cognito/lives-saved-tool-client")
+        app_session_secret = secretsmanager.Secret.from_secret_name_v2(
+            self, "AppSessionSecret", f"{env}/lives-saved-tool/app-session-secret")
+
+        # 3. Instance role: pull its images, read its secrets, write its
         # logs, and be reachable by SSM (Run Command + Session Manager).
         instance_role = iam.Role(
             self, "InstanceRole",
@@ -124,6 +132,8 @@ class LivesSavedStack(Stack):
         for repository in repositories.values():
             repository.grant_pull(instance_role)
         db_secret.grant_read(instance_role)
+        cognito_secret.grant_read(instance_role)
+        app_session_secret.grant_read(instance_role)
         log_group.grant_write(instance_role)
 
         # 4. Network: public subnet, only HTTP (Let's Encrypt challenge and
