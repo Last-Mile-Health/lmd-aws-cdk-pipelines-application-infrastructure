@@ -104,6 +104,12 @@ def test_instance_reads_only_its_own_db_secret(dev):
     assert "aurora-postgres/credentials" not in policies
 
 
+def test_instance_reads_its_cognito_and_session_secrets(dev):
+    policies = json.dumps(dev.find_resources("AWS::IAM::Policy"))
+    assert "dev/cognito/lives-saved-tool-client-??????" in policies
+    assert "dev/lives-saved-tool/app-session-secret-??????" in policies
+
+
 def test_deploy_role_trusts_only_its_github_environment(dev, prod):
     for template, environment in ((dev, "dev"), (prod, "prod")):
         template.has_resource_properties("AWS::IAM::Role", {
