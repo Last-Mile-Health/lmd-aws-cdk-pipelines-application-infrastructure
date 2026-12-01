@@ -134,7 +134,18 @@ class CognitoStack(Stack):
         # docs/plans/2026-12-01-lives-saved-cognito-auth-plan.md.
         env_lc = target_environment.lower()
         mappings = get_all_configurations()
-        lives_saved_domain = mappings[target_environment][LIVES_SAVED_DOMAIN]
+        # CognitoStack is instantiated for every environment unconditionally
+        # (see pipeline_deploy_stage.py), but LIVES_SAVED_DOMAIN is only
+        # configured for Dev/Prod (Test has no Lives Saved deployment) - a
+        # plain `[...]` lookup here raises KeyError synthesizing Test, which
+        # is exactly what plain `cdk synth`/`cdk diff` do by default (no
+        # explicit ENV= falls back to Test - see app.py). Cognito only
+        # requires a syntactically valid callback URL, not a resolvable one,
+        # so a placeholder is harmless for environments with nothing to
+        # redirect to.
+        lives_saved_domain = mappings[target_environment].get(
+            LIVES_SAVED_DOMAIN, f"lives-saved-tool.{env_lc}.invalid"
+        )
 
         lives_saved_client = user_pool.add_client(
             f'{id}-lives-saved-client',
