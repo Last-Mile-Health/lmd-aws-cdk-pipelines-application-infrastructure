@@ -1,4 +1,5 @@
 from aws_cdk import (
+    ArnFormat,
     Stack,
     Duration,
     CfnOutput,
@@ -112,8 +113,9 @@ class LivesSavedStack(Stack):
         db_secret = secretsmanager.Secret.from_secret_name_v2(
             self, "DbSecret", f"{env}/aurora-postgres/lives-saved-tool")
 
-        # 3. Instance role: pull its images, read its DB secret, write its
-        # logs, and be reachable by SSM (Run Command + Session Manager).
+        # 3. Instance role: pull its images, read its DB secret and its own
+        # app secrets, write its logs, and be reachable by SSM (Run Command +
+        # Session Manager).
         instance_role = iam.Role(
             self, "InstanceRole",
             assumed_by=iam.ServicePrincipal("ec2.amazonaws.com"),
@@ -124,6 +126,19 @@ class LivesSavedStack(Stack):
         for repository in repositories.values():
             repository.grant_pull(instance_role)
         db_secret.grant_read(instance_role)
+        # The app's sign-in and mail secrets (Google OAuth client, session and
+        # email-code secrets, SMTP settings, optional super-admin list), read
+        # by deploy/deploy.sh in lmh-lives-saved-tool. Only this environment's
+        # own prefix; created out of band by that repo's scripts/put-secrets.sh.
+        instance_role.add_to_policy(iam.PolicyStatement(
+            actions=["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"],
+            resources=[Stack.of(self).format_arn(
+                service="secretsmanager",
+                resource="secret",
+                resource_name=f"{env}/lives-saved-tool/*",
+                arn_format=ArnFormat.COLON_RESOURCE_NAME,
+            )],
+        ))
         log_group.grant_write(instance_role)
 
         # 4. Network: public subnet, only HTTP (Let's Encrypt challenge and
